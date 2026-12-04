@@ -21,6 +21,16 @@ const DOT_RESOURCE_PATHS = {
   goldChest: 'systemData.gold.chest',
 };
 
+const DH_RANGE_FT = { melee: 5, 'very close': 15, close: 30, far: 60, 'very far': 120 };
+function dhRangeFt(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim().toLowerCase();
+  if (DH_RANGE_FT[key]) return DH_RANGE_FT[key];
+  const n = Number(key.match(/[\d.]+/)?.[0]);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
 /** Damage dice = Proficiency; the fixed modifier is not multiplied (SRD 2.0). */
 const weaponDamage = (w, prof) => {
   const flat = Number(w.data?.flat ?? 0);
@@ -206,6 +216,7 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
     showTab(this._activeTab || 'combat');
     attachSideTabs(this);
     this._attachDropListener();
+    this._attachDragListener();
     this._wireActions();
 
     html.querySelector('[data-action="levelUp"]')?.addEventListener('click', (e) => {
@@ -260,7 +271,7 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
       const w = Array.from(this.document.items || []).find((i) => i.type === 'weapon' && i.data?.slot === slot);
       if (!w) return null;
       const prof = Number(this.document.systemData?.proficiency ?? DOT_FALLBACKS.proficiency);
-      return { name: w.name, trait: w.data.trait, damage: weaponDamage(w, prof), damageType: w.data.damageType === 'mag' ? 'magic' : 'physical' };
+      return { id: w.id, name: w.name, trait: w.data.trait, range: w.data.range, damage: weaponDamage(w, prof), damageType: w.data.damageType === 'mag' ? 'magic' : 'physical' };
     };
     html.querySelectorAll('[data-action="rollWeaponAttack"]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
@@ -269,7 +280,7 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
         if (!w) return;
         const trait = w.trait || 'agility';
         const mod = this.document.systemData?.derived?.traitMod?.[trait] ?? 0;
-        await this._rollDuality(trait, mod, { name: w.name, damage: w.damage, damageType: w.damageType });
+        await this._rollDuality(trait, mod, w);
       });
     });
     html.querySelectorAll('[data-action="rollWeaponDamage"]').forEach((btn) => {
@@ -412,6 +423,8 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
         const stressMarked = stressAdded;
 
         notify(`Carta ativada: ${card.name}` + (hopeSpent ? ` (-${hopeSpent} Hope)` : '') + (stressMarked ? ` (+${stressMarked} Stress)` : ''), 'success');
+        const range = dhRangeFt(item.data?.range);
+        window.Loom?.itemUsed?.(this.document.id, item.id, range ? { range } : undefined);
 
         // Post chat message announcement
         if (window.Loom?.api?.post) {
@@ -432,6 +445,38 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
           }).catch(() => {});
         }
       });
+    });
+  }
+
+  _attachDragListener() {
+    const html = this.element;
+    if (!html) return;
+    for (const card of html.querySelectorAll('.cs-card[data-card-id]')) {
+      card.dataset.dragItemId = card.dataset.cardId;
+      card.setAttribute('draggable', 'true');
+    }
+    for (const btn of html.querySelectorAll('[data-act="editItem"][data-id]')) {
+      const row = btn.closest('.cs-card, .cs-weapon, .cs-item, .cs-row, li, tr') ?? btn.parentElement;
+      if (row && !row.dataset.dragItemId) {
+        row.dataset.dragItemId = btn.dataset.id;
+        row.setAttribute('draggable', 'true');
+      }
+    }
+    if (this._hasDragListener) return;
+    this._hasDragListener = true;
+    html.addEventListener('dragstart', (e) => {
+      const row = e.target instanceof HTMLElement ? e.target.closest('[data-drag-item-id]') : null;
+      if (!row || !this.document) return;
+      const itemId = row.dataset.dragItemId;
+      const item = Array.from(this.document.items || []).find((i) => String(i?.id) === String(itemId));
+      if (!item || !e.dataTransfer) return;
+      e.dataTransfer.setData('text/plain', JSON.stringify({
+        type: 'Item',
+        actorId: this.document.id,
+        itemId: item.id,
+        name: item.name || '',
+        imgUrl: item.imgUrl || item.img || '',
+      }));
     });
   }
 
@@ -459,7 +504,7 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
           case 'cast': {
             const trait = d.spellcastTrait;
             if (!trait) return showToast('Sem traço de Spellcast: arraste uma subclasse.', 'warning');
-            return await this._rollDuality(trait, d.traitMod?.[trait] ?? 0, { name: item.name }, { spell: true });
+            return await this._rollDuality(trait, d.traitMod?.[trait] ?? 0, { id: item.id, name: item.name, range: item.data?.range }, { spell: true });
           }
           case 'toVault':
             await put(item, { inLoadout: false });
@@ -539,6 +584,7 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
             const qty = Number(item.data?.quantity ?? 1);
             if (qty <= 0) return showToast(`Sem unidades de ${item.name}.`, 'warning');
             const heal = healFormula(item);
+            const itemRange = dhRangeFt(item.data?.range);
             if (heal) {
               // Healing items roll their cure; the card's button applies it to the target (or to who used it)
               const targets = currentTargets();
@@ -547,11 +593,12 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
               dispatchRoll({
                 formula: buildDamageFormula(picked.formula, { bonus: picked.bonus }),
                 actorId: doc.id,
-                meta: { system: 'Daggerheart', rollType: 'heal', weapon: item.name, damageType: 'heal', targets: targets.map((t) => t.id), targetNames: targets.map((t) => t.name) },
+                meta: { system: 'Daggerheart', rollType: 'heal', itemId: item.id, ...(itemRange ? { range: itemRange } : {}), weapon: item.name, damageType: 'heal', targets: targets.map((t) => t.id), targetNames: targets.map((t) => t.name) },
               });
             } else if (!window.confirm(`Usar ${item.name}?`)) {
               return;
             } else {
+              window.Loom?.itemUsed?.(doc.id, item.id, itemRange ? { range: itemRange } : undefined);
               await window.Loom?.api?.post?.('/chat', {
                 content: `<div class="dh-roll-card dh-domain-chat-card"><div class="dh-card-header"><div class="dh-card-title-group"><span class="dh-card-crest">🧪</span><span class="dh-card-title">${doc.name} usou ${item.name}</span></div></div><div class="dh-outcome-desc">${item.data?.description ?? ''}</div></div>`,
               });
@@ -684,6 +731,9 @@ export class DaggerheartCharacterSheet extends LoomHandlebarsMixin(LoomActorShee
 
     const attack = spell && choice.damage ? { name: weapon?.name, damage: choice.damage, damageType: choice.damageType } : weapon;
     const { formula, meta, hopeSpent } = buildActionRoll({ traitKey, traitMod: traitVal, experiences, choice, weapon: attack, targets });
+    if (weapon?.id) meta.itemId = weapon.id;
+    const range = dhRangeFt(weapon?.range);
+    if (range) meta.range = range;
     if (hopeSpent) await this._save({ 'systemData.hope.value': hope - hopeSpent });
     dispatchRoll({ formula, actorId: doc.id, meta });
   }

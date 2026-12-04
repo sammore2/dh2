@@ -186,4 +186,33 @@ SystemRegistry.register(defineSystem({
       actor.systemData.derived = deriveCharacter(actor.systemData, actor.items ?? []);
     }
   },
+
+  async useItem(actorId, itemId) {
+    if (!actorId || !itemId || typeof window === 'undefined') return;
+    const openSheet = window.Loom?.windowManager?.get?.(`actor-sheet-${actorId}`);
+    if (openSheet?.element) {
+      const btn = openSheet.element.querySelector(
+        `[data-act="cast"][data-id="${itemId}"], [data-action="activateDomainCard"][data-card-id="${itemId}"], [data-act="use"][data-id="${itemId}"]`,
+      );
+      if (btn instanceof HTMLElement) { btn.click(); return; }
+      const weapon = Array.from(openSheet.document?.items || []).find((i) => String(i?.id) === String(itemId) && i?.type === 'weapon');
+      if (weapon?.data?.slot && weapon.data.slot !== 'inventory') {
+        const atkBtn = openSheet.element.querySelector(`[data-action="rollWeaponAttack"][data-slot="${weapon.data.slot}"]`);
+        if (atkBtn instanceof HTMLElement) { atkBtn.click(); return; }
+      }
+    }
+    const actor = await window.Loom?.api?.get?.(`/actors/${encodeURIComponent(actorId)}?populate=true`).catch(() => null);
+    if (!actor) return;
+    const item = (actor.items || []).find((i) => i && String(i.id) === String(itemId))
+      ?? await window.Loom?.api?.get?.(`/items/${encodeURIComponent(itemId)}`).catch(() => null);
+    if (!item) return;
+    const rangeMap = { melee: 5, 'very close': 15, close: 30, far: 60, 'very far': 120 };
+    const raw = item.data?.range;
+    const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    const range = typeof raw === 'number' && raw > 0 ? raw : rangeMap[key];
+    window.Loom?.itemUsed?.(actorId, itemId, range ? { range } : undefined);
+    await window.Loom?.api?.post?.('/chat', {
+      content: `<div class="dh-roll-card dh-domain-chat-card"><div class="dh-card-header"><div class="dh-card-title-group"><span class="dh-card-crest">✨</span><span class="dh-card-title">${actor.name} — ${item.name}</span></div></div></div>`,
+    }).catch(() => {});
+  },
 }));
