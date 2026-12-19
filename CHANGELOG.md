@@ -5,6 +5,12 @@ All notable changes to the Daggerheart ruleset for LoomVTT will be documented in
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-19
+
+### Added
+- Character select screen: the ruleset sets its own theme, starter outfit and which actor types can be picked.
+- 3D scenes: casting sends the item's range, and items can be dragged to the action bar and used from there.
+
 ## [0.1.0] - 2026-10-21
 
 ### Added
